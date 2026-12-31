@@ -1,0 +1,48 @@
+{% comment %}
+Shared shell for transactional email. Table-based and inline-styled on
+purpose: Gmail, Outlook and friends strip <style> blocks and flex layout.
+{% endcomment %}
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{% block subject %}PharmaCare{% endblock %}</title>
+</head>
+
+<body style="margin:0; padding:0; background:#f1f5f6; font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif; color:#1b2a35;">
+    <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f1f5f6; padding:32px 16px;">
+        <tr>
+            <td align="center">
+                <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                       style="max-width:560px; background:#ffffff; border-radius:16px; overflow:hidden; box-shadow:0 2px 12px rgba(16,41,51,0.08);">
+                    <tr>
+                        <td style="background:#0b7a6e; padding:24px 32px;">
+                            <span style="color:#ffffff; font-size:20px; font-weight:700; letter-spacing:-0.3px;">
+                                PharmaCare
+                            </span>
+                            <span style="color:#9fe3d6; font-size:13px; display:block; margin-top:2px;">
+                                Licensed online pharmacy
+                            </span>
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="padding:32px;">
+                            {% block body %}{% endblock %}
+                        </td>
+                    </tr>
+                    <tr>
+                        <td style="background:#f7fafa; padding:20px 32px; font-size:12px; color:#6b7c87; line-height:1.6;">
+                            You are receiving this because an account was created with this email
+                            address at PharmaCare.<br>
+                            &copy; PharmaCare. All rights reserved.
+                        </td>
+                    </tr>
+                </table>
+            </td>
+        </tr>
+    </table>
+</body>
+
+</html>

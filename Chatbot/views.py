@@ -3,7 +3,7 @@ from django.http import JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 from django.views.decorators.http import require_POST
 import json
-from .utils import get_groq_response, extract_text_from_image, generate_audio, transcribe_audio
+from .utils import get_ai_response, extract_text_from_image, generate_audio, transcribe_audio
 
 # Create your views here.
 def home(request):
@@ -121,18 +121,18 @@ def chat_api(request):
         else:
             previous_messages = ChatMessage.objects.filter(session_id=session_id).order_by('-created_at')[:10]
             
-        # Convert to Groq API format (reverse because we fetched latest first)
+        # Convert to NVIDIA API format (reverse because we fetched latest first)
         history = []
         for msg in reversed(previous_messages):
              # Skip the just added message to avoid duplication if we handle it differently, 
              # but here we just fetching all. 
              # Wait, we just inserted the user message. So it will be in `previous_messages`.
-             # We should exclude the current message from history because `get_groq_response` takes current message as separate arg.
+             # We should exclude the current message from history because `get_ai_response` takes current message as separate arg.
              if msg.message == user_message and msg.role == 'user' and msg == previous_messages[0]:
                  continue
              history.append({"role": msg.role, "content": msg.message})
 
-        bot_response = get_groq_response(user_message, language, context=context_str, history=history)
+        bot_response = get_ai_response(user_message, language, context=context_str, history=history)
         
         # Save Assistant Response to DB
         ChatMessage.objects.create(

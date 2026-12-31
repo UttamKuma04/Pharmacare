@@ -1,3 +1,5 @@
+from decimal import Decimal
+
 from django.db import models
 from django.contrib.auth.models import User
 
@@ -18,6 +20,9 @@ class Product(models.Model):
     category = models.ForeignKey(Category, on_delete=models.CASCADE)
     description = models.TextField()
     price = models.DecimalField(max_digits=10, decimal_places=2)
+    # List price shown struck through next to `price`. Optional: products
+    # sold at MRP simply leave it blank and the UI shows no discount badge.
+    mrp = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     stock = models.IntegerField()
     image = models.ImageField(upload_to='products/', blank=True)
     image_url = models.URLField(max_length=500, blank=True, null=True)
@@ -29,7 +34,20 @@ class Product(models.Model):
     def __str__(self):
         return self.name
 
+    @property
+    def discount_percent(self):
+        """Whole-percent saving off MRP, or 0 when there is no discount."""
+        if not self.mrp or self.mrp <= self.price:
+            return 0
+        return int(((self.mrp - self.price) / self.mrp * Decimal(100)).to_integral_value())
+
 class Order(models.Model):
+    PAYMENT_CHOICES = [
+        ('cod', 'Cash on Delivery'),
+        ('card', 'Credit / Debit Card'),
+        ('upi', 'UPI'),
+    ]
+
     STATUS_CHOICES = [
         ('pending', 'Pending'),
         ('processing', 'Processing'),
@@ -44,6 +62,11 @@ class Order(models.Model):
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default='pending')
     total_price = models.DecimalField(max_digits=10, decimal_places=2)
     shipping_address = models.TextField()
+    full_name = models.CharField(max_length=150, blank=True)
+    contact_phone = models.CharField(max_length=20, blank=True)
+    payment_method = models.CharField(
+        max_length=10, choices=PAYMENT_CHOICES, default='cod'
+    )
     
     def __str__(self):
         return f"Order {self.id} by {self.user.username}"

@@ -57,10 +57,11 @@ jobs:
       - name: Deploy new image on EC2 via SSM and run migrations
         run: |
           IMAGE_TAG="${{ steps.build.outputs.image_tag }}"
+          REFRESH_ENV=$(base64 -w0 deploy/refresh-env.sh)
           CMD_ID=$(aws ssm send-command \
             --instance-ids "$INSTANCE_ID" \
             --document-name "AWS-RunShellScript" \
-            --parameters "commands=[\"sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=${IMAGE_TAG}/' /opt/pharmacare/.env\",\"cd /opt/pharmacare && aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${{ steps.ecr-login.outputs.registry }}\",\"cd /opt/pharmacare && docker compose pull app\",\"cd /opt/pharmacare && docker compose up -d app\",\"cd /opt/pharmacare && for i in 1 2 3 4 5 6; do docker compose exec -T app python manage.py migrate --noinput && break || sleep 5; done\",\"sleep 3\",\"cd /opt/pharmacare && docker compose exec -T app python -c \\\"import urllib.request as u; req=u.Request('http://localhost:8000/healthz/', headers={'Host':'pharamcare.shop'}); r=u.urlopen(req); print('HEALTHZ_'+str(r.status))\\\"\"]" \
+            --parameters "commands=[\"set -e\",\"echo ${REFRESH_ENV} | base64 -d | bash\",\"sed -i 's/^IMAGE_TAG=.*/IMAGE_TAG=${IMAGE_TAG}/' /opt/pharmacare/.env\",\"cd /opt/pharmacare && aws ecr get-login-password --region ${AWS_REGION} | docker login --username AWS --password-stdin ${{ steps.ecr-login.outputs.registry }}\",\"cd /opt/pharmacare && docker compose pull app\",\"cd /opt/pharmacare && docker compose up -d app\",\"cd /opt/pharmacare && for i in 1 2 3 4 5 6; do docker compose exec -T app python manage.py migrate --noinput && break || sleep 5; done\",\"sleep 3\",\"cd /opt/pharmacare && docker compose exec -T app python -c \\\"import urllib.request as u; req=u.Request('http://localhost:8000/healthz/', headers={'Host':'pharamcare.shop'}); r=u.urlopen(req); print('HEALTHZ_'+str(r.status))\\\"\"]" \
             --region "$AWS_REGION" \
             --query "Command.CommandId" --output text)
 

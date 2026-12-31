@@ -6,9 +6,9 @@
 | --- | --- |
 | Project type | Django online pharmacy and medical assistant web app |
 | Main domain | Medicine catalog, cart, checkout, prescription matching, AI chat |
-| Backend | Django app with Django REST Framework endpoints |
-| Frontend | Django templates with responsive HTML, CSS, and JavaScript |
-| Deployment | Gunicorn, WhiteNoise, `build.sh`, Render/Railway-ready settings |
+| Backend | Django + Django REST Framework JSON API under `/api/v1/` |
+| Frontend | React 18 single-page app (Vite) in `frontend/`, served by Django |
+| Deployment | Gunicorn, WhiteNoise, Docker image on AWS EC2 behind Caddy (see `deploy/`) |
 
 ## Tech Stack
 
@@ -20,13 +20,15 @@
 | Database | SQLite by default, PostgreSQL via `DATABASE_URL` |
 | Database config | `dj-database-url`, `psycopg2-binary` |
 | Cache | Redis via `django-redis`, fallback Django local memory cache |
-| AI chat | Groq API, `llama-3.3-70b-versatile`, fallback `llama-3.1-8b-instant` |
-| AI vision | Groq Llama 4 Scout, fallback Llama 4 Maverick |
+| AI chat | NVIDIA NIM API, `nvidia/nemotron-3.5-super-vl-120b-a12b`, fallback `nvidia/nemotron-3.5-lightning-30b-a3b` |
+| AI vision | NVIDIA Nemotron 3.5 Super VL, fallback Nemotron 3 Nano Omni |
 | Speech | Sarvam AI TTS/STT |
 | File parsing | PyPDF2, Pillow |
 | Email | Django SMTP backend with Brevo SMTP relay |
 | Static files | WhiteNoise, Django staticfiles |
-| Frontend assets | Django templates, Font Awesome, Google Fonts, vanilla JavaScript |
+| Frontend | React 18, React Router 6, Vite 5 |
+| Frontend styling | Hand-built CSS design system (tokens + components), no UI framework |
+| Icons | Inline SVG set (`frontend/src/components/Icon.jsx`), no icon font |
 
 ## Installed Django Apps
 
@@ -36,6 +38,7 @@
 | `cart` | Shopping cart, cart item updates, checkout, cart API |
 | `accounts` | Registration, email activation, login, logout, profile, order history |
 | `Chatbot` | AI assistant, chat API, uploaded file analysis, TTS, STT |
+| `api` | JSON API (`/api/v1/`) consumed by the React frontend |
 | `app` | Legacy/scaffold app with old product/order models |
 | `mr_doctor` | Project settings, root URLs, ASGI/WSGI |
 
@@ -61,7 +64,7 @@
 | --- | --- |
 | Upload page | `/upload-rx/` |
 | Input | Prescription image |
-| AI extraction | Groq vision model extracts medicine names as JSON |
+| AI extraction | NVIDIA vision model extracts medicine names as JSON |
 | Filtering | Removes short and obvious non-medical terms |
 | Product matching | Matches detected medicines against active product names |
 | Results page | Shows detected medicines and matched products |
@@ -102,7 +105,7 @@
 | Conversation memory | Last 10 saved chat messages |
 | File upload | `.txt`, `.pdf`, `.jpg`, `.jpeg`, `.png` |
 | PDF parsing | PyPDF2 text extraction |
-| Image text extraction | Groq vision model |
+| Image text extraction | NVIDIA vision model |
 | Suggestions | Numbered follow-up questions rendered as clickable chips |
 | Text-to-speech | Sarvam AI audio response |
 | Speech-to-text | Browser recording sent to Sarvam AI batch transcription |
@@ -110,42 +113,82 @@
 
 ### REST API
 
-| Endpoint | View/Class | Purpose |
+All frontend data goes through `/api/v1/`. Authentication is Django's session
+cookie plus the CSRF token — the SPA is same-origin, so no tokens are stored
+in JavaScript.
+
+| Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/api/products/` | `ProductsApi` | Product CRUD API |
-| `/api/products/<id>/schedule/` | `ProductsApi.schedule` | Product summary response |
-| `/cart/api/carts/` | `CartViewSet` | Session-scoped cart API |
-| `/cart/api/carts/<id>/schedule/` | `CartViewSet.schedule` | Cart summary response |
+| `/api/v1/csrf/` | GET | Seed the `csrftoken` cookie before the first write |
+| `/api/v1/storefront/` | GET | Home-page payload: featured, deals, newest, categories |
+| `/api/v1/categories/` | GET | Categories with active-product counts |
+| `/api/v1/products/` | GET | Catalogue: `q`, `category`, `sort`, `rx`, `min_price`, `max_price`, `in_stock`, `page`, `page_size` |
+| `/api/v1/products/<slug>/` | GET | Product detail plus related products |
+| `/api/v1/auth/me/` | GET | Current user, or `null` when anonymous |
+| `/api/v1/auth/me/update/` | PATCH | Update name and email |
+| `/api/v1/auth/login/` | POST | Sign in; merges the guest cart into the user cart |
+| `/api/v1/auth/register/` | POST | Create an inactive user and email an activation link |
+| `/api/v1/auth/logout/` | POST | Sign out |
+| `/api/v1/auth/activate/<uid>/<token>/` | POST | Activate an account and sign in |
+| `/api/v1/auth/resend-activation/` | POST | Email a new activation link, by `username` or link `uid` |
+| `/api/v1/auth/password-reset/` | POST | Email a reset link (same reply whether or not the account exists) |
+| `/api/v1/auth/password-reset/<uid>/<token>/` | POST | Set a new password |
+| `/api/v1/cart/` | GET | Current cart (user cart when signed in, session cart otherwise) |
+| `/api/v1/cart/items/` | POST | Add a product; repeat adds accumulate quantity |
+| `/api/v1/cart/items/<id>/` | PATCH, DELETE | Change quantity (0 removes) or delete the line |
+| `/api/v1/orders/` | GET | The signed-in user's orders |
+| `/api/v1/orders/<id>/` | GET | A single order, scoped to its owner |
+| `/api/v1/checkout/` | POST | Place an order from the cart and clear it |
+| `/api/v1/prescriptions/analyze/` | POST | Read an Rx image and match products |
+
+The chat widget still calls the pre-existing endpoints at `/chatbot/api/chat/`,
+`/chatbot/api/tts/` and `/chatbot/api/transcribe/`.
+
+#### Legacy DRF viewsets
+
+The original scaffold viewsets remain mounted under the legacy prefix:
+`/legacy/api/products/` and `/legacy/cart/api/carts/`.
 
 ## URL Map
 
-| URL | Name | View |
-| --- | --- | --- |
-| `/admin/` | Django admin | `admin.site.urls` |
-| `/` | `products:home` | `products.views.home` |
-| `/products/` | `products:product_list` | `products.views.product_list` |
-| `/product/<slug:slug>/` | `products:product_detail` | `products.views.product_detail` |
-| `/upload-rx/` | `products:upload_rx` | `products.views.upload_rx` |
-| `/api/products/` | DRF router | `ProductsApi` |
-| `/cart/` | `cart:cart_detail` | `cart.views.cart_detail` |
-| `/cart/add/<int:product_id>/` | `cart:add_to_cart` | `cart.views.add_to_cart` |
-| `/cart/remove/<int:item_id>/` | `cart:remove_from_cart` | `cart.views.remove_from_cart` |
-| `/cart/update/<int:item_id>/` | `cart:update_cart` | `cart.views.update_cart` |
-| `/cart/checkout/` | `cart:checkout` | `cart.views.checkout` |
-| `/cart/api/carts/` | DRF router | `CartViewSet` |
-| `/accounts/register/` | `accounts:register` | `accounts.views.register` |
-| `/accounts/login/` | `accounts:login` | `accounts.views.user_login` |
-| `/accounts/logout/` | `accounts:logout` | `accounts.views.user_logout` |
-| `/accounts/profile/` | `accounts:profile` | `accounts.views.profile` |
-| `/accounts/activate/<uidb64>/<token>/` | `accounts:activate` | `accounts.views.activate` |
-| `/accounts/password_reset/` | `password_reset` | Django `PasswordResetView` |
-| `/accounts/` | Django auth URLs | Password reset confirm/done/complete |
-| `/chatbot/` | `chatbot:home` | `Chatbot.views.home` |
-| `/chatbot/products/` | `chatbot:product_list` | `Chatbot.views.product_list` |
-| `/chatbot/product/<slug:slug>/` | `chatbot:product_detail` | `Chatbot.views.product_detail` |
-| `/chatbot/api/chat/` | `chatbot:chat_api` | `Chatbot.views.chat_api` |
-| `/chatbot/api/tts/` | `chatbot:text_to_speech_api` | `Chatbot.views.text_to_speech_api` |
-| `/chatbot/api/transcribe/` | `chatbot:transcribe_api` | `Chatbot.views.transcribe_api` |
+Django owns a small set of prefixes; everything else falls through to the React
+shell so client-side routes survive a hard refresh.
+
+| Prefix | Owner |
+| --- | --- |
+| `/admin/` | Django admin |
+| `/api/v1/` | JSON API (`api.urls`) |
+| `/chatbot/` | Chat, TTS and transcription endpoints |
+| `/static/`, `/media/` | WhiteNoise / media files |
+| `/healthz/` | Health check |
+| `/legacy/...` | The original server-rendered Django UI, still reachable |
+| everything else | `mr_doctor.views.spa` renders the React `index.html` |
+
+### React routes
+
+| Route | Page |
+| --- | --- |
+| `/` | Home |
+| `/medicines` | Catalogue with filters, sort and load-more |
+| `/offers` | Catalogue in "offers" mode |
+| `/product/:slug` | Product detail with tabs and related products |
+| `/cart` | Cart with quantity steppers and bill summary |
+| `/checkout` | Address, payment method, order summary (sign-in required) |
+| `/order/:id` | Order confirmation (sign-in required) |
+| `/account`, `/account/orders`, `/account/prescriptions`, `/account/addresses` | Account dashboard (sign-in required) |
+| `/login`, `/register`, `/forgot-password` | Authentication |
+| `/reset-password/:uid/:token`, `/activate/:uid/:token` | Email link landings |
+| `/upload-prescription` | Rx upload, reading and product matching |
+| `/lab-tests` | Diagnostic packages |
+| `/about`, `/help`, `/legal/:slug` | Content pages |
+
+### Legacy template URLs
+
+The original Django UI keeps working under `/legacy/`: `/legacy/`,
+`/legacy/products/`, `/legacy/product/<slug>/`, `/legacy/upload-rx/`,
+`/legacy/cart/`, `/legacy/cart/checkout/`, `/legacy/accounts/login/`,
+`/legacy/accounts/register/`, `/legacy/accounts/profile/` and the Django auth
+password-reset views under `/legacy/accounts/`.
 
 ## Data Models
 
@@ -176,29 +219,61 @@
 | `accounts/views.py` | `register`, `activate`, `user_login`, `user_logout`, `profile` |
 | `accounts/forms.py` | `UserRegisterForm`, `UserLoginForm`, `UserUpdateForm` |
 | `Chatbot/views.py` | `home`, `product_list`, `product_detail`, `chat_api`, `text_to_speech_api`, `transcribe_api` |
-| `Chatbot/utils.py` | `get_groq_response`, `extract_text_from_image`, `generate_audio`, `transcribe_audio` |
+| `Chatbot/utils.py` | `nvidia_chat`, `get_ai_response`, `extract_text_from_image`, `generate_audio`, `transcribe_audio` |
 | `mr_doctor/settings.py` | `env_flag` |
 
-## Templates
+## Frontend
 
-| Template | Purpose |
+The React app lives in `frontend/` and is built by Vite to `frontend/dist`.
+Django picks that directory up in two places: `TEMPLATES['DIRS']` so the
+catch-all view can render `index.html`, and `STATICFILES_DIRS` so the bundle is
+collected to `/static/spa/`. Vite therefore builds with `base: '/static/spa/'`.
+
+### Layout
+
+| Path | Contents |
 | --- | --- |
-| `templates/base.html` | Shared layout, navigation, search, messages, footer, chatbot include |
-| `products/templates/products/home.html` | Home page |
-| `products/templates/products/product_list.html` | Product listing and load-more script |
-| `products/templates/products/product_detail.html` | Product detail page |
-| `products/templates/products/upload_rx.html` | Prescription upload page |
-| `products/templates/products/rx_results.html` | Prescription analysis results |
-| `products/templates/products/partials/product_card.html` | Reusable product card |
-| `products/templates/products/partials/product_list_chunk.html` | AJAX product list chunk |
-| `cart/templates/cart/cart_detail.html` | Shopping cart page |
-| `cart/templates/cart/checkout.html` | Checkout page |
-| `accounts/templates/accounts/login.html` | Login page |
-| `accounts/templates/accounts/register.html` | Registration page |
-| `accounts/templates/accounts/profile.html` | Profile and order history |
-| `templates/chatbot.html` | Floating chatbot component |
-| `templates/registration/*.html` | Password reset templates |
-| `templates/accounts/activation_email.txt` | Activation email text |
+| `frontend/src/styles/tokens.css` | Every colour, type size, space, radius, shadow and z-index as a CSS custom property |
+| `frontend/src/styles/base.css` | Reset, element defaults, layout primitives, small utility set |
+| `frontend/src/styles/components.css` | Button, Card, Badge, Field, Alert, Toast, Tabs, Chip, Stepper, Price, ProductCard, Skeleton, EmptyState, Modal, ProgressSteps, TrustStrip |
+| `frontend/src/styles/layout.css` | App shell: utility bar, header, search, category nav, mobile bottom nav, footer |
+| `frontend/src/styles/pages.css` | Per-screen compositions (hero, catalogue, PDP, cart, checkout, auth, account, Rx) |
+| `frontend/src/styles/chat.css` | The assistant launcher and panel |
+| `frontend/src/components/ui.jsx` | React wrappers over the component classes |
+| `frontend/src/components/Icon.jsx` | Inline SVG icon set |
+| `frontend/src/api/client.js` | `fetch` wrapper: CSRF priming, error normalisation, typed endpoints |
+| `frontend/src/context/` | `AuthContext`, `CartContext`, `ToastContext` |
+| `frontend/src/pages/` | One module per route |
+
+### Design system rules
+
+- Components reference tokens only. Raw hex values and magic pixel numbers do
+  not belong in component or page CSS.
+- Anything used on more than one screen is a component in `components.css`;
+  `pages.css` is for layout composition.
+- Scales are deliberately short (four elevation steps, one spacing ramp) so
+  screens stay visually consistent.
+- Colour has semantic aliases (`--text-muted`, `--surface-card`,
+  `--border-subtle`) on top of the raw palette; use the alias.
+- `Rx` has its own semantic colour because the prescription badge appears on
+  cards, detail pages, the cart and checkout and must read identically.
+
+### Frontend commands
+
+| Command | Purpose |
+| --- | --- |
+| `npm install` | Install dependencies (run once, inside `frontend/`) |
+| `npm run dev` | Vite dev server on `:5173`, proxying `/api`, `/chatbot` and `/media` to Django on `:8000` |
+| `npm run build` | Production build to `frontend/dist` |
+| `npm run preview` | Serve the production build locally |
+
+### Legacy Django templates
+
+The original server-rendered templates are unchanged and still served under
+`/legacy/`: `templates/base.html`, `templates/chatbot.html`, the
+`products/`, `cart/` and `accounts/` template directories, and
+`templates/registration/`. Transactional emails for the new API live in
+`accounts/templates/accounts/emails/`.
 
 ## Environment Variables
 
@@ -210,12 +285,14 @@
 | `REDIS_URL` | No | Enables Redis-backed cache when set |
 | `PRODUCT_CACHE_TTL` | No | Product list/home cache timeout, default `300` |
 | `PRODUCT_DETAIL_CACHE_TTL` | No | Product detail cache timeout, default `600` |
-| `GROQ_API_KEY` | For AI features | Chat, vision, prescription extraction |
+| `NVIDIA_API_KEY` | For AI features | Chat, vision, prescription extraction |
 | `SARVAM_API_KEY` | For speech features | Text-to-speech and speech-to-text |
 | `EMAIL_HOST_USER` | For email | Brevo SMTP username |
 | `EMAIL_HOST_PASSWORD` | For email | Brevo SMTP password |
 
 ## Local Setup
+
+### Backend
 
 ```bash
 python -m venv .venv
@@ -224,8 +301,33 @@ pip install -r requirements.txt
 python manage.py migrate
 python manage.py createsuperuser
 python manage.py populate_db
-python manage.py runserver
+python manage.py backfill_mrp      # optional: gives demo products a list price
 ```
+
+### Frontend
+
+```bash
+cd frontend
+npm install
+npm run build        # writes frontend/dist, which Django serves
+```
+
+Then `python manage.py runserver` and open `http://127.0.0.1:8000/`.
+
+### Working on the frontend
+
+Run both servers and use the Vite one, which hot-reloads and proxies API calls
+to Django:
+
+```bash
+python manage.py runserver          # terminal 1 — API on :8000
+cd frontend && npm run dev          # terminal 2 — UI on :5173
+```
+
+Open `http://127.0.0.1:5173/`. Django does not need a built `dist` for this.
+
+If you open `:8000` without having run `npm run build`, the catch-all view
+returns a readable page telling you to build the bundle rather than a 500.
 
 ## Useful Commands
 
@@ -236,10 +338,16 @@ python manage.py runserver
 | `python manage.py makemigrations` | Create migrations |
 | `python manage.py createsuperuser` | Create admin user |
 | `python manage.py populate_db` | Add dummy product data |
+| `python manage.py backfill_mrp` | Derive a list price (MRP) so cards show a discount; `--dry-run` to preview |
 | `python manage.py test` | Run tests |
-| `python manage.py collectstatic --noinput` | Collect static files |
+| `python manage.py collectstatic --noinput` | Collect static files, including the SPA bundle |
+| `npm run build` (in `frontend/`) | Rebuild the React bundle |
 
 ## Deployment (AWS)
+
+The Docker image builds the React bundle in a `node:22-slim` stage and copies
+`frontend/dist` into the Python image before `collectstatic` runs, so CI needs
+no extra Node step.
 
 PharmaCare runs on AWS. The original Render deployment stays live during the stabilization period; nothing on Render has been deleted.
 
@@ -253,7 +361,7 @@ PharmaCare runs on AWS. The original Render deployment stays live during the sta
 | Container registry | Amazon ECR, repository `pharmacare` (`564580818691.dkr.ecr.ap-south-1.amazonaws.com/pharmacare`), immutable tags | |
 | Database | **Unchanged** — external Supabase Postgres via `DATABASE_URL`. Not migrated; this was already an externally managed database before the AWS move. | |
 | Media storage | Amazon S3, bucket `pharmacare-media-564580818691`, only `/media/*` is public-read | Activated via `AWS_STORAGE_BUCKET_NAME` env var; falls back to local disk when unset (local dev unaffected). |
-| Secrets | AWS SSM Parameter Store, `SecureString`, under `/pharmacare/*` | `SECRET_KEY`, `DATABASE_URL`, `GROQ_API_KEY`, `SARVAM_API_KEY`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` |
+| Secrets | AWS SSM Parameter Store, `SecureString`, under `/pharmacare/*` | `SECRET_KEY`, `DATABASE_URL`, `NVIDIA_API_KEY`, `SARVAM_API_KEY`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD` |
 | CI/CD identity | GitHub Actions OIDC, no stored AWS keys. Role `pharmacare-github-actions-deploy`, scoped to `repo:UttamKuma04/Pharmacare:ref:refs/heads/main` | |
 | DNS | Hostinger (plain DNS, no proxy/CDN layer), `A` records for apex and `www` pointing directly to the EC2 Elastic IP `15.252.81.199` | |
 
@@ -274,13 +382,13 @@ PharmaCare runs on AWS. The original Render deployment stays live during the sta
 
 Non-secret, set directly on the App Runner/EC2 service: `ALLOWED_HOSTS`, `CSRF_TRUSTED_ORIGINS`, `AWS_STORAGE_BUCKET_NAME`, `AWS_S3_REGION_NAME`.
 
-Secret, read from SSM Parameter Store at `/pharmacare/<NAME>` (never committed, never in `.env` in git): `SECRET_KEY`, `DATABASE_URL`, `GROQ_API_KEY`, `SARVAM_API_KEY`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`. Update a value with:
+Secret, read from SSM Parameter Store at `/pharmacare/<NAME>` (never committed, never in `.env` in git): `SECRET_KEY`, `DATABASE_URL`, `NVIDIA_API_KEY`, `SARVAM_API_KEY`, `EMAIL_HOST_USER`, `EMAIL_HOST_PASSWORD`. Update a value with:
 
 ```bash
 aws ssm put-parameter --name "/pharmacare/<NAME>" --value "<new-value>" --type SecureString --overwrite --region ap-south-1
 ```
 
-Then redeploy (see below) so the running container picks up the change — SSM values are read at container start, not live-reloaded.
+Then redeploy (see below). Each deploy runs `deploy/refresh-env.sh` on the instance, which copies every `/pharmacare/*` value into `/opt/pharmacare/app.env`; restarting the container alone does not pick up a new value. To redeploy without a code change: `gh workflow run deploy.yml --ref main`.
 
 ### Deploy / redeploy
 
@@ -329,13 +437,32 @@ docker compose -f /opt/pharmacare/docker-compose.yml --project-directory /opt/ph
 | S3 (media bucket) | Cents/month at current product-image volume |
 | SSM Parameter Store (standard params) | $0 |
 | Data transfer out | Usage-dependent, typically a few dollars/month at low traffic |
-| **Total** | **Roughly $0-15/month**, excluding Supabase (external DB) and Groq/Sarvam API usage (both unchanged by this migration) |
+| **Total** | **Roughly $0-15/month**, excluding Supabase (external DB) and NVIDIA/Sarvam API usage (both unchanged by this migration) |
 
 No ALB, NAT Gateway, or RDS instance was provisioned, per the cost-conscious design goal.
 
 ## Testing
 
-| Test Area | File |
+```bash
+python manage.py test
+```
+
+| Test area | File |
 | --- | --- |
-| Product cache behavior | `products/tests.py` |
+| JSON API: catalogue, auth, cart, checkout, SPA routing (25 tests) | `api/tests.py` |
+| Sign-up, activation, sign-in, password reset, profile | `api/test_auth.py` |
+| Product cache behaviour | `products/tests.py` |
 | Empty scaffold tests | `accounts/tests.py`, `cart/tests.py`, `Chatbot/tests.py`, `app/tests.py` |
+
+`api/tests.py` covers the behaviour the frontend depends on: search and filter
+combinations, discount derivation from MRP, session-scoped guest carts, the
+guest-cart merge on sign-in, order ownership scoping, checkout validation, and
+that unknown paths reach the SPA while `/api/` paths still 404.
+
+CI runs against SQLite (no `DATABASE_URL` set). Locally, point `DATABASE_URL`
+at a scratch SQLite file rather than your real Postgres, since the test runner
+creates and drops a database:
+
+```bash
+DATABASE_URL="sqlite:///test_run.sqlite3" python manage.py test
+```

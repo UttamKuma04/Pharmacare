@@ -3,12 +3,84 @@ import json
 import urllib.request
 import urllib.error
 import base64
-import groq
 
-# Groq API Configuration
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-GROQ_API_URL = "https://api.groq.com/openai/v1/chat/completions"
-GROQ_MODEL = "llama-3.3-70b-versatile"
+# NVIDIA NIM Configuration (OpenAI-compatible endpoint)
+NVIDIA_API_KEY = os.getenv("NVIDIA_API_KEY")
+NVIDIA_API_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
+
+# Flagship model on the account: 120B MoE, handles both text and vision.
+NVIDIA_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
+# Text-only fallback when the primary model is rate limited.
+NVIDIA_TEXT_FALLBACK_MODEL = "nvidia/nemotron-3.5-lightning-30b-a3b"
+# Multimodal fallback for image requests (the text fallback rejects images).
+NVIDIA_VISION_FALLBACK_MODEL = "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning"
+
+
+def nvidia_chat(messages, model=NVIDIA_MODEL, temperature=0.7, max_tokens=1024,
+                timeout=60):
+    """
+    Calls the NVIDIA NIM chat completions endpoint and returns the reply text.
+
+    Raises urllib.error.HTTPError so callers can react to 429/503 themselves.
+    """
+    payload = {
+        "model": model,
+        "messages": messages,
+        "temperature": temperature,
+        "max_tokens": max_tokens,
+        # Nemotron models reason by default and would spend the whole token
+        # budget filling reasoning_content, leaving content empty.
+        "chat_template_kwargs": {"thinking": False},
+    }
+
+    req = urllib.request.Request(
+        NVIDIA_API_URL,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "Accept": "application/json",
+            "Authorization": f"Bearer {NVIDIA_API_KEY}",
+        },
+        method="POST",
+    )
+
+    with urllib.request.urlopen(req, timeout=timeout) as response:
+        result = json.loads(response.read().decode("utf-8"))
+
+    message = result["choices"][0]["message"]
+    # Fall back to reasoning_content in case a model ignores the thinking flag.
+    return (message.get("content") or message.get("reasoning_content") or "").strip()
+
+
+# HTTP statuses worth retrying on a smaller model.
+RETRYABLE_STATUS = (429, 500, 502, 503, 504)
+
+
+def nvidia_chat_with_fallback(messages, primary=NVIDIA_MODEL,
+                              fallback=NVIDIA_TEXT_FALLBACK_MODEL,
+                              temperature=0.7, max_tokens=1024,
+                              timeout=30, fallback_timeout=45):
+    """
+    Calls the flagship model, dropping to a smaller one on transient failures.
+
+    The shared NVIDIA endpoint queues requests to the 120B model when it is
+    busy, so a request that hangs is just as common as an outright 429. Both
+    are treated as retryable, otherwise a queued request would stall the whole
+    page load before failing.
+    """
+    try:
+        return nvidia_chat(messages, model=primary, temperature=temperature,
+                           max_tokens=max_tokens, timeout=timeout)
+    except urllib.error.HTTPError as e:
+        if e.code not in RETRYABLE_STATUS:
+            raise
+        print(f"{primary} returned {e.code}; retrying on {fallback}...")
+    except (TimeoutError, urllib.error.URLError) as e:
+        print(f"{primary} did not respond in {timeout}s ({e}); retrying on {fallback}...")
+
+    return nvidia_chat(messages, model=fallback, temperature=temperature,
+                       max_tokens=max_tokens, timeout=fallback_timeout)
+
 
 # Sarvam AI Configuration
 SARVAM_API_KEY = os.getenv("SARVAM_API_KEY")
@@ -128,16 +200,10 @@ def transcribe_audio(audio_file_path, language_code="unknown"):
         print(f"Error transcribing audio: {e}")
         return None
 
-def get_groq_response(message, language="English", context=None, history=None):
+def get_ai_response(message, language="English", context=None, history=None):
     """
-    Sends a message to the Groq API and returns the response.
+    Sends a message to the NVIDIA NIM API and returns the response.
     """
-    headers = {
-        "Content-Type": "application/json",
-        "Authorization": f"Bearer {GROQ_API_KEY}",
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/91.0.4472.124 Safari/537.36"
-    }
-
     base_system_prompt = (
         "You are a warm, polite, and professional female medical assistant for PharmaCare. "
         "Talk like a caring female doctor or pharmacist who puts patients at ease while maintaining proper respect. "
@@ -158,6 +224,10 @@ def get_groq_response(message, language="English", context=None, history=None):
         "\n2. BE POLITE & PROFESSIONAL: Use respectful language. In Hindi/Hinglish, add 'ji' after the user's name."
         "\n3. SHOW EMPATHY: Acknowledge their concern before giving advice."
         "\n4. NO QUESTIONS TO USER: Do NOT ask the user any questions in your response. Only provide information and advice."
+        "\n4b. NUMBERED LISTS ARE RESERVED: Never use '1.', '2.', '3.' anywhere in the advice part"
+        " of your reply - the app turns every numbered line into a clickable button. For tips, steps"
+        " or lists inside your advice, always use bullet points starting with '* ' instead."
+        " Numbers are ONLY for the follow-up questions at the very end."
         "\n5. FOLLOW-UP QUESTIONS: At the end, suggest 2-3 short questions that the USER can ask YOU next."
         "\n   ⚠️ CRITICAL: These must be FROM the user's perspective - what they would ask you."
         "\n   ⚠️ FORMAT: You MUST use this EXACT format with numbers (1., 2., 3.) for the questions to be clickable:"
@@ -199,94 +269,63 @@ def get_groq_response(message, language="English", context=None, history=None):
     final_user_content = f"{message}\n\nRemember: {language_instruction}"
     messages.append({"role": "user", "content": final_user_content})
 
-    data = {
-        "model": GROQ_MODEL,
-        "messages": messages,
-        "temperature": 0.7,
-        "max_tokens": 1024
-    }
-
-    import time
-
-    # Tier 1: Primary Model
     try:
-        req = urllib.request.Request(
-            GROQ_API_URL, 
-            data=json.dumps(data).encode('utf-8'), 
-            headers=headers, 
-            method='POST'
+        return nvidia_chat_with_fallback(
+            messages,
+            primary=NVIDIA_MODEL,
+            fallback=NVIDIA_TEXT_FALLBACK_MODEL,
+            temperature=0.7,
+            max_tokens=1024,
         )
-        
-        with urllib.request.urlopen(req) as response:
-            result = json.loads(response.read().decode('utf-8'))
-            return result['choices'][0]['message']['content']
-            
     except urllib.error.HTTPError as e:
-        if e.code == 429:
-            print(f"Rate limit hit for {GROQ_MODEL}. Waiting 1s and switching to fallback 1 (llama-3.1-8b-instant)...")
-            time.sleep(1)
-            
-            # Tier 2: First Fallback
-            data['model'] = "llama-3.1-8b-instant"
-            try:
-                req = urllib.request.Request(
-                    GROQ_API_URL, 
-                    data=json.dumps(data).encode('utf-8'), 
-                    headers=headers, 
-                    method='POST'
-                )
-                with urllib.request.urlopen(req) as response:
-                    result = json.loads(response.read().decode('utf-8'))
-                    return result['choices'][0]['message']['content']
-            except urllib.error.HTTPError as e2:
-                print(f"Fallback 1 (Llama 8B) failed: {e2}")
-                return "I'm currently receiving too many messages and my backup is also busy. Please try again in 30 seconds."
-
         error_body = e.read().decode('utf-8')
-        print(f"Groq API Error: {e.code} - {e.reason}")
+        print(f"NVIDIA API Error: {e.code} - {e.reason}")
         print(f"Error Body: {error_body}")
-        
-        if e.code == 503:
-             return "My service is temporarily unavailable. Please try again later."
-             
+
+        if e.code in RETRYABLE_STATUS:
+            return "I'm currently receiving too many messages and my backup is also busy. Please try again in 30 seconds."
+
         return "I'm having trouble connecting to my brain right now. Please try again later."
+    except (TimeoutError, urllib.error.URLError) as e:
+        print(f"NVIDIA API unreachable: {e}")
+        return "My service is temporarily unavailable. Please try again later."
     except Exception as e:
         print(f"Error: {e}")
         return "An unexpected error occurred. Please try again."
 
+
 def extract_text_from_image(image_bytes):
     """
-    Extracts text from an image using Groq's vision model.
+    Extracts text from an image using NVIDIA's vision-language model.
     """
-    try:
-        base64_image = base64.b64encode(image_bytes).decode("utf-8")
-        
-        client = groq.Groq(api_key=GROQ_API_KEY)
+    base64_image = base64.b64encode(image_bytes).decode("utf-8")
 
-        response = client.chat.completions.create(
-            model="meta-llama/llama-4-scout-17b-16e-instruct", # Use the requested model
-            messages=[
+    messages = [
+        {
+            "role": "user",
+            "content": [
                 {
-                    "role": "user",
-                    "content": [
-                        {
-                            "type": "text",
-                            "text": "Read ALL visible text from this image. Return plain text only. If there is no text, describe the image briefly."
-                        },
-                        {
-                            "type": "image_url",
-                            "image_url": {
-                                "url": f"data:image/jpeg;base64,{base64_image}"
-                            }
-                        }
-                    ]
+                    "type": "text",
+                    "text": "Read ALL visible text from this image. Return plain text only. If there is no text, describe the image briefly."
+                },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": f"data:image/jpeg;base64,{base64_image}"
+                    }
                 }
-            ],
+            ]
+        }
+    ]
+
+    try:
+        return nvidia_chat_with_fallback(
+            messages,
+            primary=NVIDIA_MODEL,
+            fallback=NVIDIA_VISION_FALLBACK_MODEL,
             temperature=0,
-            max_tokens=1024
+            max_tokens=1024,
         )
-        
-        return response.choices[0].message.content.strip()
     except Exception as e:
         print(f"Error extracting text from image: {e}")
         return f"[Error analyzing image: {str(e)}]"

@@ -102,10 +102,14 @@ class ProductsApi(viewsets.ModelViewSet):
         })
 
 def upload_rx(request):
-    import groq
     import json
     import os
     import base64
+    from Chatbot.utils import (
+        nvidia_chat_with_fallback,
+        NVIDIA_MODEL,
+        NVIDIA_VISION_FALLBACK_MODEL,
+    )
     
     if request.method == 'POST' and request.FILES.get('rx_image'):
         try:
@@ -115,12 +119,9 @@ def upload_rx(request):
             image_data = image_file.read()
             base64_image = base64.b64encode(image_data).decode('utf-8')
             
-            api_key = settings.GROQ_API_KEY
-            if not api_key:
-                return render(request, 'products/upload_rx.html', {'error': 'System Error: Groq API Key missing. Please set GROQ_API_KEY in .env'})
-            
-            client = groq.Groq(api_key=api_key)
-            
+            if not settings.NVIDIA_API_KEY:
+                return render(request, 'products/upload_rx.html', {'error': 'System Error: NVIDIA API Key missing. Please set NVIDIA_API_KEY in .env'})
+
             # Improved Prompt for Vision Model
             messages = [
                 {
@@ -153,22 +154,15 @@ Do not include any other text or markdown formatting."""
                 }
             ]
 
-            try:
-                # Use Llama 4 Scout which is multimodal
-                chat_completion = client.chat.completions.create(
-                    messages=messages,
-                    model="meta-llama/llama-4-scout-17b-16e-instruct",
-                    temperature=0.1
-                )
-                response_content = chat_completion.choices[0].message.content.strip()
-            except groq.BadRequestError as e:
-                # Fallback to Maverick if Scout fails
-                logging.warning(f"Llama 4 Scout failed, trying Maverick: {e}")
-                chat_completion = client.chat.completions.create(
-                    messages=messages,
-                    model="meta-llama/llama-4-maverick-17b-128e-instruct",
-                )
-                response_content = chat_completion.choices[0].message.content.strip()
+            # Primary vision-language model, falling back to the smaller
+            # multimodal Nemotron Omni when it is rate limited or queued.
+            response_content = nvidia_chat_with_fallback(
+                messages,
+                primary=NVIDIA_MODEL,
+                fallback=NVIDIA_VISION_FALLBACK_MODEL,
+                temperature=0.1,
+                max_tokens=1024,
+            )
             
             # Clean up potential markdown code blocks
             if response_content.startswith('```json'):
@@ -188,7 +182,7 @@ Do not include any other text or markdown formatting."""
                         detected_medicines = []
             except json.JSONDecodeError:
                 detected_medicines = []
-                logging.error(f"Failed to parse Groq response: {response_content}")
+                logging.error(f"Failed to parse NVIDIA response: {response_content}")
             
             # Additional filtering: Only keep items that might be medicine names
             # This helps filter out obvious non-medicine terms
@@ -197,6 +191,13 @@ Do not include any other text or markdown formatting."""
                                  'buy', 'sell', 'signal', 'indicator', 'strategy', 'test', 'demo']
             
             for med in detected_medicines:
+                # The fallback model sometimes wraps names in objects
+                # (e.g. [{"string": "Paracetamol"}]) instead of plain strings.
+                if isinstance(med, dict):
+                    med = next((v for v in med.values() if isinstance(v, str)), '')
+                if not isinstance(med, str):
+                    continue
+
                 med_lower = med.lower()
                 # Skip if it contains common non-medical terms
                 if any(term in med_lower for term in common_non_medical):
